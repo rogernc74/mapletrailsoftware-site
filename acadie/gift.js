@@ -76,6 +76,7 @@ root.querySelector('[data-gift-show-purchase]').addEventListener('click', event 
 
 let account, currentUser, outstandingOrder, accountEpoch = 0;
 let claimController = new AbortController();
+let checkoutRedirectPending = false;
 
 async function request(body, user, signal) {
   const [attestation, id] = await Promise.all([
@@ -100,11 +101,20 @@ buy.addEventListener('click', async () => {
     const result = await request({action: 'checkout', locale, orderID: outstandingOrder});
     const url = new URL(result.url);
     if (url.origin !== 'https://checkout.stripe.com' || url.username || url.password) throw Error();
+    checkoutRedirectPending = true;
     location.assign(url.href);
   } catch {
+    checkoutRedirectPending = false;
     purchaseStatus.textContent = words.checkoutFailed;
     buy.disabled = false;
   }
+});
+
+window.addEventListener('pageshow', event => {
+  if (!event.persisted || !checkoutRedirectPending) return;
+  checkoutRedirectPending = false;
+  buy.disabled = false;
+  purchaseStatus.textContent = words.canceled;
 });
 
 signIn.addEventListener('click', async event => {
@@ -192,6 +202,7 @@ async function start() {
     const amount = new Intl.NumberFormat(locale === 'en' ? 'en-CA' : locale,
       {style: 'currency', currency: 'CAD', currencyDisplay: 'code'}).format(price.amountMinor / 100);
     buy.hidden = price.checkoutAvailable !== true;
+    buy.disabled = false;
     root.querySelector('[data-gift-price]').textContent = buy.hidden ? '' : words.price(amount, price.taxExclusive);
     purchaseStatus.textContent = checkoutReturn === 'returned' ? words.returned
       : buy.hidden ? words.salesPaused : checkoutReturn === 'canceled' ? words.canceled : '';
