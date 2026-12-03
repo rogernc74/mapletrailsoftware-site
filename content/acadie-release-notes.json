@@ -1,5 +1,23 @@
 [
   {
+    "version": "2.0.7",
+    "date_submitted": "2026-12-02",
+    "platforms": {
+      "en": "iOS and Android",
+      "fr": "iOS et Android"
+    },
+    "en": [
+      "Discover Stories of the Day.",
+      "In Names, see a surname’s origin, meaning, and history first, then open its feature story separately when one is available.",
+      "We also fixed an issue that could prevent My Acadie artwork from loading after an update."
+    ],
+    "fr": [
+      "Découvrez les Histoires du jour.",
+      "Dans Noms, consultez d’abord l’origine, la signification et l’histoire du nom, puis ouvrez son récit s’il y en a un.",
+      "Nous avons aussi corrigé un problème qui pouvait empêcher le chargement des illustrations de Mon Acadie après une mise à jour."
+    ]
+  },
+  {
     "version": "2.0.5",
     "date": "2026-11-26",
     "platforms": {

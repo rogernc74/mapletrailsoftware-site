@@ -205,8 +205,12 @@ def write_acadie_release_notes():
         rows = []
         for release in releases:
             version = escape(release['version'])
-            iso = escape(release['date'])
+            store_date = release.get('date')
+            iso = escape(store_date or release['date_submitted'])
             release_meta = f'<time datetime="{iso}">{release_date(iso, fr)}</time>'
+            if not store_date:
+                submission_label = 'Soumise pour examen le' if fr else 'Submitted for review on'
+                release_meta = f'{submission_label} {release_meta}'
             if 'platforms' in release:
                 release_meta = f'{escape(release["platforms"][locale])} · {release_meta}'
             notes = ''.join(f'<li>{escape(note)}</li>' for note in release[locale])
