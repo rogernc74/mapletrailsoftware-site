@@ -11,15 +11,35 @@ import subprocess
 from urllib.parse import urlsplit
 
 
-ROUTES = (
+STATIC_ROUTES = (
     "/",
     "/acadie/",
+    "/acadie/account-deletion/",
     "/acadie/fr-CA/",
+    "/acadie/fr-CA/account-deletion/",
+    "/acadie/fr-CA/privacy/",
+    "/acadie/fr-CA/release-notes/",
+    "/acadie/fr-CA/terms/",
+    "/acadie/privacy/",
+    "/acadie/release-notes/",
+    "/acadie/terms/",
+    "/habitwallet/",
+    "/habitwallet/privacy/",
+    "/habitwallet/support/",
+    "/momentsaway/",
+    "/momentslater/",
+    "/privacy/",
+    "/support/",
+)
+
+PAYMENT_ROUTES = (
     "/acadie/plus/",
     "/acadie/fr-CA/plus/",
     "/acadie/plus/gift/",
     "/acadie/fr-CA/plus/gift/",
 )
+
+ROUTES = STATIC_ROUTES + PAYMENT_ROUTES
 
 PRODUCTION_ORIGIN = "https://mapletrailsoftware.com"
 PRODUCTION_AUTH_ORIGIN = "https://acadie-19d53.firebaseapp.com"
@@ -35,8 +55,6 @@ COMMON_CSP = {
     "img-src": ("'self'",),
     "font-src": ("'self'",),
 }
-
-PAYMENT_ROUTES = frozenset(ROUTES[3:])
 
 PREVIEW_SECURITY_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",

@@ -2,10 +2,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from io import StringIO
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
 
-from check_security_headers import ROUTES, fetch_headers, https_origin, main, response_headers, verify_headers
+from check_security_headers import (
+    ROUTES, STATIC_ROUTES, fetch_headers, https_origin, main, response_headers, verify_headers,
+)
 
 
 BASE = (
@@ -35,6 +40,18 @@ def fixture(policy_name="Content-Security-Policy-Report-Only", policy=POLICY):
 
 
 class SecurityHeadersTest(unittest.TestCase):
+    def test_reviewed_static_routes_cover_the_published_sitemap(self):
+        site = Path(__file__).resolve().parent.parent
+        sitemap = ET.parse(site / "sitemap.xml")
+        locations = sitemap.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")
+        published = {urlsplit(location.text).path for location in locations}
+        in_scope = {route for route in published if not route.startswith("/ifneeded/")}
+        self.assertEqual(set(STATIC_ROUTES), in_scope)
+        self.assertEqual(len(ROUTES), len(set(ROUTES)))
+        for route in ROUTES:
+            with self.subTest(route=route):
+                self.assertTrue((site / route.lstrip("/") / "index.html").is_file())
+
     def test_distinguishes_report_only_from_enforcement(self):
         self.assertEqual(verify_headers(fixture()), [])
         self.assertEqual(verify_headers(fixture("Content-Security-Policy"), enforce=True), [])
@@ -76,7 +93,7 @@ class SecurityHeadersTest(unittest.TestCase):
                 wrong = PAYMENT_POLICY.replace(PREVIEW_AUTH, "https://different-auth.example")
                 self.assertTrue(any("frame-src" in error for error in verify_headers(fixture(policy=wrong), route=route, **options)))
                 self.assertTrue(any("script-src" in error for error in verify_headers(fixture(), route=route, **options)))
-        for route in ("/", "/acadie/", "/acadie/fr-CA/"):
+        for route in STATIC_ROUTES:
             self.assertEqual(verify_headers(fixture(), route=route, **options), [])
             self.assertTrue(any("connect-src" in error for error in verify_headers(fixture(policy=PAYMENT_POLICY), route=route, **options)))
 
