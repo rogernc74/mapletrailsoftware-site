@@ -1,0 +1,43 @@
+name: Website security headers
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/website-security-headers.yml'
+      - '**.html'
+      - '**.css'
+      - '**.js'
+      - '**.mjs'
+      - 'sitemap.xml'
+      - 'render.yaml'
+      - 'scripts/check_security_headers.py'
+      - 'scripts/configure-acadie-billing.py'
+      - 'scripts/test_*.py'
+      - 'scripts/browser-tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  website-security-headers:
+    name: Website security headers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Run security-header and billing configuration unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Install the locked browser test dependency
+        run: npm ci --prefix scripts/browser-tests --ignore-scripts --no-audit --no-fund
+      - name: Exercise the website on loopback HTTPS
+        env:
+          CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
+        run: node scripts/browser-tests/security-headers.cjs
