@@ -2,6 +2,7 @@
 """Check the headers on the public site or a hosted preview."""
 
 import argparse
+import json
 from email.parser import Parser
 from email.policy import HTTP
 import re
@@ -37,6 +38,13 @@ COMMON_CSP = {
 
 PAYMENT_ROUTES = frozenset(ROUTES[3:])
 
+PREVIEW_SECURITY_HEADERS = {
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+}
+DENIED_PERMISSIONS = ("camera", "microphone", "geolocation")
+
+
 
 def https_origin(value):
     if not re.fullmatch(r"https://[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]+)?/?", value):
@@ -67,13 +75,36 @@ def reviewed_csp(route, *, auth_origin=None, functions_origin=None):
     }
 
 
+def render_preview_plan(origin, *, auth_origin, functions_origin):
+    hostname = urlsplit(origin).hostname
+    production_domain = urlsplit(PRODUCTION_ORIGIN).hostname
+    if (hostname == production_domain or hostname.endswith("." + production_domain)
+            or hostname.endswith(".localhost") or not re.search(r"\.[a-z][a-z0-9-]*$", hostname)):
+        raise ValueError("Choose a dedicated HTTPS preview hostname")
+    production_firebase = {
+        urlsplit(PRODUCTION_AUTH_ORIGIN).hostname,
+        urlsplit(PRODUCTION_FUNCTIONS_ORIGIN).hostname,
+    }
+    if production_firebase & {urlsplit(auth_origin).hostname, urlsplit(functions_origin).hostname}:
+        raise ValueError("Supply the approved staging Firebase origins for the Render preview")
+
+    permissions = ", ".join(f"{name}=()" for name in DENIED_PERMISSIONS)
+    rules = []
+    for route in ROUTES:
+        profile = reviewed_csp(route, auth_origin=auth_origin, functions_origin=functions_origin)
+        policy = "; ".join(f"{name} {' '.join(sources)}" for name, sources in profile.items())
+        headers = {
+            **PREVIEW_SECURITY_HEADERS,
+            "Permissions-Policy": permissions,
+            "Content-Security-Policy-Report-Only": policy,
+        }
+        rules.extend({"path": route, "name": name, "value": value} for name, value in headers.items())
+    return {"previewOrigin": origin, "headers": rules}
+
+
 def verify_headers(headers, *, route="/", auth_origin=None, functions_origin=None, enforce=False):
     problems = []
-    expected = {
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "strict-origin-when-cross-origin",
-        "X-Frame-Options": "DENY",
-    }
+    expected = {"X-Content-Type-Options": "nosniff", **PREVIEW_SECURITY_HEADERS}
     for name, value in expected.items():
         values = headers.get_all(name, [])
         if len(values) != 1 or values[0].strip().lower() != value.lower():
@@ -90,7 +121,7 @@ def verify_headers(headers, *, route="/", auth_origin=None, functions_origin=Non
 
     permissions = headers.get_all("Permissions-Policy", [])
     features = [part.strip().partition("=") for header in permissions for part in header.split(",")]
-    for name in ("camera", "microphone", "geolocation"):
+    for name in DENIED_PERMISSIONS:
         settings = [value.strip() for feature, separator, value in features if separator and feature.strip().lower() == name]
         if len(permissions) != 1 or settings != ["()"]:
             problems.append(f"Permissions-Policy must disable {name}")
@@ -148,6 +179,8 @@ def main():
     parser.add_argument("--firebase-auth-origin", help="Approved Firebase Auth origin for the environment")
     parser.add_argument("--firebase-functions-origin", help="Approved Firebase Functions origin for the environment")
     parser.add_argument("--enforce", action="store_true", help="Require enforcing CSP instead of report-only CSP")
+    parser.add_argument("--render-preview-plan", action="store_true",
+                        help="Print a report-only Render preview header plan as JSON without network access")
     args = parser.parse_args()
     try:
         origin = https_origin(args.origin)
@@ -159,6 +192,12 @@ def main():
             functions_origin = PRODUCTION_FUNCTIONS_ORIGIN
         else:
             raise ValueError("Supply both approved Firebase Auth and Functions origins for a preview")
+        if args.render_preview_plan:
+            if args.enforce:
+                raise ValueError("The Render preview plan uses report-only CSP")
+            plan = render_preview_plan(origin, auth_origin=auth_origin, functions_origin=functions_origin)
+            print(json.dumps(plan, indent=2))
+            return 0
     except ValueError as error:
         parser.error(str(error))
 

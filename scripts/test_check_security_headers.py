@@ -1,8 +1,11 @@
+from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
+from io import StringIO
+import json
 import unittest
 from unittest.mock import patch
 
-from check_security_headers import fetch_headers, https_origin, response_headers, verify_headers
+from check_security_headers import ROUTES, fetch_headers, https_origin, main, response_headers, verify_headers
 
 
 BASE = (
@@ -112,6 +115,64 @@ class SecurityHeadersTest(unittest.TestCase):
         self.assertIn("Permissions-Policy must disable camera", verify_headers(headers))
         errors = verify_headers(fixture(policy=POLICY + "; script-src https:"))
         self.assertTrue(any("duplicate script-src" in error for error in errors))
+
+
+class RenderPreviewPlanTest(unittest.TestCase):
+    def run_plan(self, origin="https://preview.example", auth=PREVIEW_AUTH,
+                 functions=PREVIEW_FUNCTIONS, extra=()):
+        argv = ["check_security_headers.py", origin, "--render-preview-plan", *extra]
+        if auth is not None:
+            argv.extend(("--firebase-auth-origin", auth))
+        if functions is not None:
+            argv.extend(("--firebase-functions-origin", functions))
+        output, errors = StringIO(), StringIO()
+        with (patch("sys.argv", argv), redirect_stdout(output), redirect_stderr(errors),
+              patch("check_security_headers.shutil.which", side_effect=AssertionError("plan must be offline"))):
+            try:
+                status = main()
+            except SystemExit as error:
+                status = error.code
+        return status, output.getvalue(), errors.getvalue()
+
+    def test_exact_render_rules_round_trip_through_the_header_verifier(self):
+        status, output, errors = self.run_plan(origin="https://Preview.example:8443/")
+        self.assertEqual((status, errors), (0, ""))
+        plan = json.loads(output)
+        self.assertEqual(set(plan), {"previewOrigin", "headers"})
+        self.assertEqual(plan["previewOrigin"], "https://preview.example:8443")
+        self.assertEqual({entry["path"] for entry in plan["headers"]}, set(ROUTES))
+        for route in ROUTES:
+            entries = [entry for entry in plan["headers"] if entry["path"] == route]
+            self.assertEqual(len(entries), 4)
+            self.assertEqual({entry["name"] for entry in entries}, {
+                "Content-Security-Policy-Report-Only", "Permissions-Policy", "Referrer-Policy", "X-Frame-Options",
+            })
+            headers = Message()
+            headers["Strict-Transport-Security"] = "max-age=2592000"
+            headers["X-Content-Type-Options"] = "nosniff"
+            for entry in entries:
+                self.assertEqual(set(entry), {"name", "path", "value"})
+                headers[entry["name"]] = entry["value"]
+            expected = PAYMENT_POLICY if "/plus/" in route else POLICY
+            self.assertEqual(headers["Content-Security-Policy-Report-Only"], expected)
+            self.assertEqual(verify_headers(headers, route=route, auth_origin=PREVIEW_AUTH,
+                                            functions_origin=PREVIEW_FUNCTIONS), [])
+
+    def test_preview_plan_rejects_production_hosts_enforcement_and_implicit_origins(self):
+        cases = (
+            ({"origin": "https://mapletrailsoftware.com"}, "dedicated HTTPS preview hostname"),
+            ({"origin": "https://preview.mapletrailsoftware.com"}, "dedicated HTTPS preview hostname"),
+            ({"origin": "https://127.0.0.1"}, "dedicated HTTPS preview hostname"),
+            ({"auth": "https://acadie-19d53.firebaseapp.com:443"}, "staging Firebase origins"),
+            ({"functions": "https://us-central1-acadie-19d53.cloudfunctions.net"}, "staging Firebase origins"),
+            ({"extra": ("--enforce",)}, "uses report-only CSP"),
+            ({"auth": None, "functions": None}, "Supply both approved Firebase"),
+        )
+        for inputs, message in cases:
+            with self.subTest(inputs=inputs):
+                status, output, errors = self.run_plan(**inputs)
+                self.assertEqual((status, output), (2, ""))
+                self.assertIn(message, errors)
 
 
 if __name__ == "__main__":
