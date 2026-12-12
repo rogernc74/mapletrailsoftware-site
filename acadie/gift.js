@@ -201,7 +201,9 @@ async function start() {
     if (price.currency !== 'CAD' || !Number.isSafeInteger(price.amountMinor) || price.amountMinor <= 0) throw Error();
     const amount = new Intl.NumberFormat(locale === 'en' ? 'en-CA' : locale,
       {style: 'currency', currency: 'CAD', currencyDisplay: 'code'}).format(price.amountMinor / 100);
-    buy.hidden = price.checkoutAvailable !== true;
+    // The current sandbox price response omits this flag. The staging API still checks checkout eligibility.
+    const legacyPreviewCheckout = giftConfig.preview === true && price.checkoutAvailable === undefined;
+    buy.hidden = price.checkoutAvailable !== true && !legacyPreviewCheckout;
     buy.disabled = false;
     root.querySelector('[data-gift-price]').textContent = buy.hidden ? '' : words.price(amount, price.taxExclusive);
     purchaseStatus.textContent = checkoutReturn === 'returned' ? words.returned
