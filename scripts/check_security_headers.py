@@ -20,18 +20,54 @@ ROUTES = (
     "/acadie/fr-CA/plus/gift/",
 )
 
-BASE_CSP = {
-    "default-src": ["'self'"],
-    "base-uri": ["'none'"],
-    "object-src": ["'none'"],
-    "frame-ancestors": ["'none'"],
-    "form-action": ["'self'"],
+PRODUCTION_ORIGIN = "https://mapletrailsoftware.com"
+PRODUCTION_AUTH_ORIGIN = "https://acadie-19d53.firebaseapp.com"
+PRODUCTION_FUNCTIONS_ORIGIN = "https://us-central1-acadie-19d53.cloudfunctions.net"
+
+COMMON_CSP = {
+    "default-src": ("'self'",),
+    "base-uri": ("'none'",),
+    "object-src": ("'none'",),
+    "frame-ancestors": ("'none'",),
+    "form-action": ("'self'",),
+    "style-src": ("'self'",),
+    "img-src": ("'self'",),
+    "font-src": ("'self'",),
 }
 
-UNSAFE_SCRIPT_SOURCES = {"'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'"}
+PAYMENT_ROUTES = frozenset(ROUTES[3:])
 
 
-def verify_headers(headers, *, enforce=False):
+def https_origin(value):
+    if not re.fullmatch(r"https://[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]+)?/?", value):
+        raise ValueError("Supply an HTTPS origin without a path, credentials, query, or fragment")
+    origin = urlsplit(value)
+    if origin.port == 0 or origin.hostname is None or not all(
+        re.fullmatch(r"(?!-)[a-z0-9-]{1,63}(?<!-)", label) for label in origin.hostname.split(".")
+    ):
+        raise ValueError("Supply a valid HTTPS hostname and optional port")
+    return f"https://{origin.netloc.lower()}"
+
+
+def reviewed_csp(route, *, auth_origin=None, functions_origin=None):
+    if route not in ROUTES:
+        raise ValueError("Route is outside the reviewed website scope")
+    if route not in PAYMENT_ROUTES:
+        return {**COMMON_CSP, "script-src": ("'self'",), "connect-src": ("'self'",), "frame-src": ("'none'",)}
+    if auth_origin is None or functions_origin is None:
+        raise ValueError("Supply both approved Firebase Auth and Functions origins for payment routes")
+    return {
+        **COMMON_CSP,
+        "script-src": ("'self'", "https://www.gstatic.com/firebasejs/", "https://apis.google.com",
+                       "https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/"),
+        "connect-src": ("'self'", "https://identitytoolkit.googleapis.com", "https://securetoken.googleapis.com",
+                        "https://firebaseappcheck.googleapis.com", "https://www.google.com/recaptcha/",
+                        functions_origin),
+        "frame-src": (auth_origin, "https://www.google.com/recaptcha/", "https://recaptcha.google.com/recaptcha/"),
+    }
+
+
+def verify_headers(headers, *, route="/", auth_origin=None, functions_origin=None, enforce=False):
     problems = []
     expected = {
         "X-Content-Type-Options": "nosniff",
@@ -60,6 +96,8 @@ def verify_headers(headers, *, enforce=False):
             problems.append(f"Permissions-Policy must disable {name}")
 
     csp_name = "Content-Security-Policy" if enforce else "Content-Security-Policy-Report-Only"
+    if not enforce and headers.get_all("Content-Security-Policy", []):
+        problems.append("Report-only verification requires no enforcing CSP header")
     policies = headers.get_all(csp_name, [])
     if len(policies) != 1 or not policies[0].strip() or "," in policies[0]:
         return [*problems, f"Expected one {csp_name} policy"]
@@ -74,18 +112,13 @@ def verify_headers(headers, *, enforce=False):
                 problems.append(f"{csp_name} has a duplicate {name} directive")
             else:
                 directives[name] = sources
-    for name, sources in BASE_CSP.items():
-        if directives.get(name) != sources:
+    profile = reviewed_csp(route, auth_origin=auth_origin, functions_origin=functions_origin)
+    for name, sources in profile.items():
+        if set(directives.get(name, [])) != set(sources):
             problems.append(f"{csp_name} must set {name} to {' '.join(sources)}")
-    for name in ("script-src", "script-src-attr", "script-src-elem"):
-        for source in directives.get(name, []):
-            value = source.lower()
-            if (value in UNSAFE_SCRIPT_SOURCES or "*" in value or re.fullmatch(r"[a-z][a-z0-9+.-]*:", value)
-                    or value.startswith("http://")):
-                problems.append(f"{csp_name} has an unsafe source in {name}")
-                break
+    for name in sorted(directives.keys() - profile.keys()):
+        problems.append(f"{csp_name} has an unreviewed {name} directive")
     return problems
-
 
 def response_headers(output):
     head, _, status = output.rstrip().rpartition("\n")
@@ -99,15 +132,35 @@ def response_headers(output):
     return Parser(policy=HTTP).parsestr(header_lines)
 
 
+def fetch_headers(curl, url):
+    result = subprocess.run(
+        [curl, "--disable", "--silent", "--show-error", "--max-time", "15", "--max-filesize", "2097152",
+         "--proto", "=https", "--suppress-connect-headers", "--dump-header", "-", "--output", "/dev/null",
+         "--write-out", "\n%{http_code}", url],
+        capture_output=True, text=True, check=True, timeout=16,
+    )
+    return response_headers(result.stdout)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin", help="HTTPS origin of the public site or hosted preview")
+    parser.add_argument("--firebase-auth-origin", help="Approved Firebase Auth origin for the environment")
+    parser.add_argument("--firebase-functions-origin", help="Approved Firebase Functions origin for the environment")
     parser.add_argument("--enforce", action="store_true", help="Require enforcing CSP instead of report-only CSP")
     args = parser.parse_args()
-    origin = urlsplit(args.origin)
-    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
-            or origin.password is not None or origin.path not in ("", "/") or origin.query or origin.fragment):
-        parser.error("Supply an HTTPS origin without a path, credentials, query, or fragment")
+    try:
+        origin = https_origin(args.origin)
+        if args.firebase_auth_origin is not None and args.firebase_functions_origin is not None:
+            auth_origin = https_origin(args.firebase_auth_origin)
+            functions_origin = https_origin(args.firebase_functions_origin)
+        elif args.firebase_auth_origin is None and args.firebase_functions_origin is None and origin == PRODUCTION_ORIGIN:
+            auth_origin = PRODUCTION_AUTH_ORIGIN
+            functions_origin = PRODUCTION_FUNCTIONS_ORIGIN
+        else:
+            raise ValueError("Supply both approved Firebase Auth and Functions origins for a preview")
+    except ValueError as error:
+        parser.error(str(error))
 
     curl = shutil.which("curl")
     if curl is None:
@@ -115,14 +168,10 @@ def main():
 
     failed = False
     for route in ROUTES:
-        url = f"{origin.scheme}://{origin.netloc}{route}"
         try:
-            result = subprocess.run(
-                [curl, "--disable", "--head", "--silent", "--show-error", "--max-time", "15",
-                 "--proto", "=https", "--suppress-connect-headers", "--write-out", "\n%{http_code}", url],
-                capture_output=True, text=True, check=True, timeout=16,
-            )
-            problems = verify_headers(response_headers(result.stdout), enforce=args.enforce)
+            headers = fetch_headers(curl, origin + route)
+            problems = verify_headers(headers, route=route, auth_origin=auth_origin,
+                                      functions_origin=functions_origin, enforce=args.enforce)
         except ValueError as error:
             problems = [str(error)]
         except subprocess.CalledProcessError as error:
