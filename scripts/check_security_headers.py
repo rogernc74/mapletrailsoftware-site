@@ -87,7 +87,7 @@ def reviewed_csp(route, *, auth_origin=None, functions_origin=None):
         "script-src": ("'self'", "https://www.gstatic.com/firebasejs/", "https://apis.google.com",
                        "https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/"),
         "connect-src": ("'self'", "https://identitytoolkit.googleapis.com", "https://securetoken.googleapis.com",
-                        "https://firebaseappcheck.googleapis.com", "https://www.google.com/recaptcha/",
+                        "https://content-firebaseappcheck.googleapis.com/v1/projects/", "https://www.google.com/recaptcha/",
                         functions_origin),
         "frame-src": (auth_origin, "https://www.google.com/recaptcha/", "https://recaptcha.google.com/recaptcha/"),
     }

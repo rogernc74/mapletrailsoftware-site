@@ -20,11 +20,12 @@ BASE = (
 POLICY = BASE + "script-src 'self'; connect-src 'self'; frame-src 'none'"
 PREVIEW_AUTH = "https://fixture-auth.example"
 PREVIEW_FUNCTIONS = "https://fixture-functions.example"
+EXCHANGE_PREFIX = "https://content-firebaseappcheck.googleapis.com/v1/projects/"
 PAYMENT_POLICY = (
     BASE + "script-src 'self' https://www.gstatic.com/firebasejs/ https://apis.google.com "
     "https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; "
     "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com "
-    f"https://firebaseappcheck.googleapis.com https://www.google.com/recaptcha/ {PREVIEW_FUNCTIONS}; "
+    f"{EXCHANGE_PREFIX} https://www.google.com/recaptcha/ {PREVIEW_FUNCTIONS}; "
     f"frame-src {PREVIEW_AUTH} https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/"
 )
 
@@ -96,6 +97,15 @@ class SecurityHeadersTest(unittest.TestCase):
         for route in STATIC_ROUTES:
             self.assertEqual(verify_headers(fixture(), route=route, **options), [])
             self.assertTrue(any("connect-src" in error for error in verify_headers(fixture(policy=PAYMENT_POLICY), route=route, **options)))
+
+    def test_app_check_exchange_requires_the_reviewed_sdk_path(self):
+        for replacement in ("", "https://firebaseappcheck.googleapis.com", "https://*.googleapis.com",
+                            "https://content-firebaseappcheck.googleapis.com"):
+            with self.subTest(replacement=replacement):
+                policy = PAYMENT_POLICY.replace(EXCHANGE_PREFIX, replacement)
+                errors = verify_headers(fixture(policy=policy), route="/acadie/plus/",
+                                        auth_origin=PREVIEW_AUTH, functions_origin=PREVIEW_FUNCTIONS)
+                self.assertTrue(any("connect-src" in error for error in errors))
 
     def test_origin_rejects_ambiguous_or_sensitive_parts(self):
         self.assertEqual(https_origin("https://Preview.example:8443/"), "https://preview.example:8443")

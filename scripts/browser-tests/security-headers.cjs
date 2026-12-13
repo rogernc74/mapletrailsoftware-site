@@ -29,6 +29,9 @@ const policies = Object.fromEntries(Object.entries(byRoute)
 const fixtureAppID = '1:472413034582:web:3d7c66c93bf08e89f843f7';
 const fixtureSiteKey = 'R'.repeat(40);
 const sdk = 'https://www.gstatic.com/firebasejs/13.4.0/';
+// Firebase JS 13.4.0 uses this origin for the Enterprise exchange, distinct from the admin API.
+const exchangeUrl = 'https://content-firebaseappcheck.googleapis.com/v1/projects/acadie-staging/apps/'
+  + fixtureAppID + ':exchangeRecaptchaEnterpriseToken';
 const checkoutOrigin = 'https://checkout.stripe.com';
 const signInToken = 'synthetic-firebase-id';
 const appCheckToken = 'synthetic-attestation';
@@ -44,8 +47,12 @@ const sdkFiles = {
   'firebase-app-check.js': `
     export class ReCaptchaEnterpriseProvider { constructor(siteKey) { this.siteKey = siteKey; } }
     export function initializeAppCheck(app, options) { window.fixtureAppCheck = options.provider.siteKey === SITE; return { app, options }; }
-    export async function getToken() { return { token: TOKEN }; }
-  `.replace(/TOKEN/, JSON.stringify(appCheckToken)).replace(/SITE/, JSON.stringify(fixtureSiteKey)),
+    export async function getToken() {
+      const response = await fetch(EXCHANGE, { method: 'POST', credentials: 'omit' });
+      if (!response.ok) throw Error('Fixture attestation failed');
+      return response.json();
+    }
+  `.replace(/EXCHANGE/, JSON.stringify(exchangeUrl)).replace(/SITE/, JSON.stringify(fixtureSiteKey)),
   'firebase-auth.js': `
     export function getAuth() { return { currentUser: null }; }
     export function onAuthStateChanged(auth, observer) {
@@ -139,6 +146,7 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
   const payment = route.includes('/plus/');
   const french = route.includes('/fr-CA/');
   const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block' });
+  let exchanges = 0;
   const assets = new Set(), missing = [], errors = [], unexpected = [], sdkLoads = new Set(), calls = [], checkout = [], violations = [];
   try {
     await context.route('**/*', async handler => {
@@ -150,6 +158,10 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
         sdkLoads.add(name);
         return handler.fulfill({ contentType: mime['.js'], headers: { 'Access-Control-Allow-Origin': origin },
           body: sdkFiles[name] });
+      }
+      if (req.url() === exchangeUrl && req.method() === 'POST') {
+        exchanges++;
+        return handler.fulfill({ headers: { 'Access-Control-Allow-Origin': origin }, json: { token: appCheckToken } });
       }
       if (url.origin === functionsOrigin) {
         const cors = {
@@ -223,6 +235,7 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
         assert.equal(await page.locator(selector).isHidden(), true);
       }
       assert.equal(sdkLoads.size, 0);
+      assert.equal(exchanges, 0);
       assert.deepEqual(calls, []);
       assert.deepEqual(checkout, []);
       assert.deepEqual(violations, []);
@@ -234,6 +247,7 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
     if (checkoutPaused) {
       await page.locator('[data-gift-purchase-status]').filter({hasText: french ? 'suspendus' : 'paused'}).waitFor();
       assert.equal(await page.locator('[data-gift-buy]').isHidden(), true);
+      assert.equal(exchanges, 1);
       assert.deepEqual(calls.map(call => call.label), ['price']);
       assert.deepEqual(violations, []);
       assert.deepEqual(errors, []);
@@ -293,6 +307,7 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
         assert.equal(call.hasAttestation, true);
         assert.equal(call.hasExpectedAuthorization, true);
       }
+      assert.equal(exchanges, calls.length);
       const last = calls.at(-1).body;
       assert.equal(last.locale, french ? 'fr-CA' : 'en');
       if (gift) {
