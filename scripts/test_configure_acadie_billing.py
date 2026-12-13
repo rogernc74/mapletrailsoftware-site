@@ -30,15 +30,18 @@ class ConfigureAcadieBillingTest(unittest.TestCase):
         (self.directory / "package.json").write_text('{"type":"module"}', encoding="utf-8")
         shutil.copyfile(ROOT / "acadie" / "gift-config.js", self.directory / "gift-config.js")
 
-    def generate(self, *, origin=None, settings=None):
+    def generate(self, *, origin=None, settings=None, preview_gifts=False):
         command = [sys.executable, str(SCRIPT), "--output", str(self.output)]
         if origin is not None:
             command += ["--preview-origin", origin]
+        if preview_gifts:
+            command.append("--preview-gifts")
         return subprocess.run(command, env={"PATH": os.defpath, **(settings or {})},
                               capture_output=True, text=True, timeout=10, check=False)
 
-    def preview(self, *, origin=PREVIEW, firebase=FIXTURE, app_check="R" * 40):
-        return self.generate(origin=origin, settings={FIREBASE_ENV: json.dumps(firebase), APP_CHECK_ENV: app_check})
+    def preview(self, *, origin=PREVIEW, firebase=FIXTURE, app_check="R" * 40, gifts=False):
+        return self.generate(origin=origin, settings={FIREBASE_ENV: json.dumps(firebase), APP_CHECK_ENV: app_check},
+                             preview_gifts=gifts)
 
     def read_modules(self, origin):
         expression = """
@@ -68,8 +71,27 @@ console.log(JSON.stringify({billing: billingConfig.enabled, gifts: giftConfig.en
                 if state == "true":
                     self.assertEqual(values["gift"], previous["apiBase"] + "/acadieGiftWebsite")
 
+    def test_preview_defaults_to_plus_only_even_with_production_gifts_enabled(self):
+        for extra in ({}, {"ACADIE_GIFT_WEBSITE_ENABLED": "true"}):
+            with self.subTest(settings=extra):
+                result = self.generate(origin=PREVIEW, settings={
+                    FIREBASE_ENV: json.dumps(FIXTURE), APP_CHECK_ENV: "R" * 40, **extra,
+                })
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read_modules(PREVIEW), {
+                    "billing": True, "gifts": False, "project": "acadie-staging", "preview": True,
+                    "plus": FUNCTIONS, "auth": "acadie-staging.firebaseapp.com",
+                })
+                self.assertEqual(self.read_modules(PREVIEW + ":8443"), {"billing": False, "gifts": False})
+
+    def test_preview_gifts_option_rejects_production_without_overwriting_output(self):
+        self.output.write_text("unchanged", encoding="utf-8")
+        result = self.generate(preview_gifts=True, settings={"ACADIE_FIREBASE_WEB_API_KEY": FAKE_API_KEY})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "unchanged")
+
     def test_preview_routes_plus_and_gift_only_on_its_exact_https_origin(self):
-        result = self.preview(origin="https://Preview.Acadie.Example:443/")
+        result = self.preview(origin="https://Preview.Acadie.Example:443/", gifts=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read_modules(PREVIEW), {
             "billing": True, "gifts": True, "project": "acadie-staging", "auth": "acadie-staging.firebaseapp.com",

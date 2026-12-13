@@ -21,7 +21,7 @@ def is_browser_key(value):
     return isinstance(value, str) and bool(re.fullmatch(r"AIza[A-Za-z0-9_-]{35}", value))
 
 
-def preview_module(selected_origin):
+def preview_module(selected_origin, *, gifts=False):
     from check_security_headers import https_origin
 
     try:
@@ -53,7 +53,7 @@ def preview_module(selected_origin):
     config = {
         "enabled": True,
         "preview": True,
-        "giftEnabled": True,
+        "giftEnabled": gifts,
         "firebase": {field: firebase[field] for field in ("apiKey", "authDomain", "projectId", "appId", "messagingSenderId")},
         "appCheckSiteKey": site_key,
         "apiBase": STAGING_FUNCTIONS,
@@ -63,14 +63,18 @@ def preview_module(selected_origin):
 
 
 def main():
-    parser = ArgumentParser(description=__doc__)
+    parser = ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", required=True, type=Path, help="Path to the generated JavaScript module.")
     parser.add_argument("--preview-origin", help="Approved staging website HTTPS origin.")
+    parser.add_argument("--preview-gifts", action="store_true",
+                        help="Enable gift flows only for a staging preview with gift service available.")
     args = parser.parse_args()
 
     if args.preview_origin is not None:
-        args.output.write_text(preview_module(args.preview_origin), encoding="utf-8")
+        args.output.write_text(preview_module(args.preview_origin, gifts=args.preview_gifts), encoding="utf-8")
         return
+    if args.preview_gifts:
+        parser.error("--preview-gifts requires --preview-origin")
     if PREVIEW_FIREBASE in os.environ or PREVIEW_APP_CHECK in os.environ:
         raise SystemExit("Supply --preview-origin when using Acadie billing preview inputs.")
 

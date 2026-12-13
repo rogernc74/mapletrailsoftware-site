@@ -75,7 +75,7 @@ const sharedHeaders = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-async function localSite(mode, directory, tls) {
+async function localSite(mode, directory, tls, { gifts = false } = {}) {
   const header = mode === 'report' ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy';
   const generated = path.join(directory, `generated-${mode}-billing-config.js`);
   const server = https.createServer(tls, (request, response) => {
@@ -104,7 +104,8 @@ async function localSite(mode, directory, tls) {
   const port = server.address().port;
   const origin = `https://${previewHost}:${port}`;
   try {
-    execFileSync('python3', [path.join(source, 'scripts/configure-acadie-billing.py'), '--preview-origin', origin, '--output', generated], {
+    execFileSync('python3', [path.join(source, 'scripts/configure-acadie-billing.py'), '--preview-origin', origin,
+      ...(gifts ? ['--preview-gifts'] : []), '--output', generated], {
       env: {PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', ACADIE_BILLING_PREVIEW_APP_CHECK_SITE_KEY: fixtureSiteKey,
         ACADIE_BILLING_PREVIEW_FIREBASE_JSON: JSON.stringify({apiKey: 'AIza' + 'F'.repeat(35), projectId: 'acadie-staging',
           authDomain: new URL(authOrigin).hostname, appId: fixtureAppID, messagingSenderId: '472413034582'})}, timeout: 8000,
@@ -133,7 +134,7 @@ function mockAction(pathname, body) {
   return billing[pathname];
 }
 
-async function browserCase(browser, origin, route, mode, expectedProvider = null, checkoutPaused = false) {
+async function browserCase(browser, origin, route, mode, expectedProvider = null, { checkoutPaused = false, plusOnly = false } = {}) {
   const gift = route.endsWith('/gift/');
   const payment = route.includes('/plus/');
   const french = route.includes('/fr-CA/');
@@ -215,6 +216,21 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
         images.some(img => img.complete && img.naturalWidth > 0)), 'expected at least one image to load');
     }
 
+    if (plusOnly && gift) {
+      await page.locator('[data-gift-purchase-status]').filter({hasText: french ? 'indisponible' : 'unavailable'}).waitFor();
+      for (const selector of ['[data-gift-buy]', '[data-gift-sign-in]', '[data-gift-claim]']) {
+        assert.equal(await page.locator(selector).count(), 1);
+        assert.equal(await page.locator(selector).isHidden(), true);
+      }
+      assert.equal(sdkLoads.size, 0);
+      assert.deepEqual(calls, []);
+      assert.deepEqual(checkout, []);
+      assert.deepEqual(violations, []);
+      assert.deepEqual(missing, []);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(unexpected, []);
+      return {mode, route, giftsDisabled: true};
+    }
     if (checkoutPaused) {
       await page.locator('[data-gift-purchase-status]').filter({hasText: french ? 'suspendus' : 'paused'}).waitFor();
       assert.equal(await page.locator('[data-gift-buy]').isHidden(), true);
@@ -237,7 +253,9 @@ async function browserCase(browser, origin, route, mode, expectedProvider = null
         await page.waitForFunction(() => document.querySelector('[data-gift-claim] [name="code"]').value === '');
         assert.ok(await page.locator('[data-gift-claim-status]').textContent());
       } else {
-        await page.locator('[data-gifts-link]').waitFor();
+        const giftLink = page.locator('[data-gifts-link]');
+        assert.equal(await giftLink.count(), 1);
+        await giftLink.waitFor({ state: plusOnly ? 'hidden' : 'visible' });
         await page.locator('[data-sign-in="' + expectedProvider + '"]').click();
         await page.locator('[data-plans]').waitFor();
         assert.ok((await page.locator('[data-price="monthly"]').textContent()).includes('CAD'));
@@ -363,12 +381,13 @@ async function main() {
     const framing = [];
     const originGuards = [];
     const pausedGifts = [];
+    const plusOnly = [];
     const modes = ['report', 'enforce'];
     const routes = Object.keys(policies);
     const paymentRoutes = routes.filter(route => route.includes('/plus/'));
     assert.equal(paymentRoutes.length, 4);
     for (const mode of modes) {
-      const { server, origin, wrongOrigin } = await localSite(mode, directory, tls);
+      const { server, origin, wrongOrigin } = await localSite(mode, directory, tls, { gifts: true });
       try {
         for (const route of routes) {
           const providers = paymentRoutes.includes(route) ? ['google', 'apple'] : [null];
@@ -382,7 +401,7 @@ async function main() {
         }
         framing.push(await framingCase(browser, origin, mode));
         for (const route of ['/acadie/plus/gift/', '/acadie/fr-CA/plus/gift/']) {
-          pausedGifts.push(await browserCase(browser, origin, route, mode, null, true));
+          pausedGifts.push(await browserCase(browser, origin, route, mode, null, { checkoutPaused: true }));
         }
         for (const route of ['/acadie/plus/', '/acadie/fr-CA/plus/gift/']) {
           originGuards.push(await wrongOriginCase(browser, wrongOrigin, route));
@@ -391,12 +410,27 @@ async function main() {
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
       }
+      const preview = await localSite(mode, directory, tls);
+      try {
+        for (const route of paymentRoutes) {
+          const providers = route.endsWith('/gift/') ? [null] : ['google', 'apple'];
+          for (const provider of providers) {
+            plusOnly.push(await browserCase(browser, preview.origin, route, mode, provider, { plusOnly: true }));
+          }
+        }
+      } finally {
+        preview.server.closeAllConnections();
+        await new Promise(resolve => preview.server.close(resolve));
+      }
     }
     assert.equal(results.length, (routes.length + paymentRoutes.length) * modes.length);
     const checkouts = results.filter(result => result.checkoutNavigation);
     assert.equal(checkouts.length, 2 * paymentRoutes.length * modes.length);
-    const cases = results.length + framing.length + originGuards.length + pausedGifts.length;
-    console.log(`Chrome ${browser.version()} passed ${cases} cases across ${routes.length} routes, including ${checkouts.length} mock checkouts.`);
+    assert.equal(plusOnly.filter(result => result.giftsDisabled).length, 2 * modes.length);
+    const plusCheckouts = plusOnly.filter(result => result.checkoutNavigation);
+    assert.equal(plusCheckouts.length, 4 * modes.length);
+    const cases = results.length + framing.length + originGuards.length + pausedGifts.length + plusOnly.length;
+    console.log(`Chrome ${browser.version()} passed ${cases} cases across ${routes.length} routes, including ${checkouts.length + plusCheckouts.length} mock checkouts.`);
   } finally {
     try {
       await browser?.close();
