@@ -40,4 +40,4 @@ jobs:
       - name: Exercise the website on loopback HTTPS
         env:
           CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
-        run: node scripts/browser-tests/security-headers.cjs
+        run: node scripts/browser-tests/security-headers.cjs --firebase-sdk

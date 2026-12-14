@@ -7,6 +7,8 @@ const { once } = require('node:events');
 const { execFileSync } = require('node:child_process');
 const { chromium } = require('playwright-core');
 
+const { loadFirebaseModules, verifyFirebaseSession } = require('./firebase-session.cjs');
+
 const source = path.resolve(__dirname, '../..');
 const functionsOrigin = 'https://us-central1-acadie-staging.cloudfunctions.net';
 const authOrigin = 'https://acadie-staging.firebaseapp.com';
@@ -371,6 +373,7 @@ async function wrongOriginCase(browser, origin, route) {
 }
 
 async function main() {
+  const modules = loadFirebaseModules(process.argv.slice(2));
   const executablePath = process.env.CHROMIUM_EXECUTABLE;
   assert(executablePath, 'Set CHROMIUM_EXECUTABLE to the installed Chrome or Chromium executable');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mapletrail-headers-'));
@@ -427,6 +430,12 @@ async function main() {
       }
       const preview = await localSite(mode, directory, tls);
       try {
+        if (modules) {
+          for (const route of ['/acadie/plus/', '/acadie/fr-CA/plus/']) {
+            await verifyFirebaseSession(browser, preview.origin, route, mode, modules,
+              { exchangeUrl, checkoutOrigin, functionsOrigin, mockAction });
+          }
+        }
         for (const route of paymentRoutes) {
           const providers = route.endsWith('/gift/') ? [null] : ['google', 'apple'];
           for (const provider of providers) {
